@@ -1,0 +1,868 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{fancyvrb}
+\usepackage{listings}
+\usepackage{enumitem}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black,citecolor=blue!50!black]{hyperref}
+
+\definecolor{codebg}{gray}{0.96}
+\definecolor{outbg}{RGB}{245,247,250}
+\definecolor{kw}{RGB}{0,70,140}
+\definecolor{cm}{RGB}{90,110,90}
+\definecolor{st}{RGB}{150,40,40}
+
+\lstdefinestyle{cpp}{
+  language=C++, basicstyle=\ttfamily\small, keywordstyle=\color{kw}\bfseries,
+  commentstyle=\color{cm}\itshape, stringstyle=\color{st}, backgroundcolor=\color{codebg},
+  frame=single, rulecolor=\color{black!15}, columns=fullflexible, keepspaces=true,
+  breaklines=true, showstringspaces=false, xleftmargin=0.5em, xrightmargin=0.5em,
+  aboveskip=0.8em, belowskip=0.8em, morekeywords={concept,requires,constexpr,consteval,char8_t,nullptr}
+}
+\lstdefinestyle{sh}{
+  language=bash, basicstyle=\ttfamily\small, backgroundcolor=\color{codebg}, frame=single,
+  rulecolor=\color{black!15}, columns=fullflexible, keepspaces=true, breaklines=true,
+  showstringspaces=false, aboveskip=0.8em, belowskip=0.8em, commentstyle=\color{cm}\itshape
+}
+\lstset{style=cpp}
+\renewcommand{\_}{\textunderscore\hspace{0pt}}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\lib}{\textsf{memDump}}
+\DefineVerbatimEnvironment{Output}{Verbatim}{fontsize=\scriptsize,frame=single,rulecolor=\color{black!15},formatcom=\color{black!80}}
+\newenvironment{note}{\par\medskip\noindent\begin{tabular}{@{}p{0.012\linewidth}@{\hspace{0.8em}}p{0.94\linewidth}@{}}\color{blue!50!black}\vrule width 2pt&\small\textbf{Note.}\ }{\end{tabular}\par\medskip}
+\newenvironment{warning}{\par\medskip\noindent\begin{tabular}{@{}p{0.012\linewidth}@{\hspace{0.8em}}p{0.94\linewidth}@{}}\color{red!60!black}\vrule width 2pt&\small\textbf{Warning.}\ }{\end{tabular}\par\medskip}
+
+\emergencystretch=3em
+\setlist{itemsep=0.2em,topsep=0.4em}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.55em}
+
+\title{\lib{} User Guide\\[0.3em]\large A memory dumper for Linux, as a single C++20 header\\[0.3em]\normalsize Version 2.0.0}
+\author{For developers who use the library}
+\date{}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Introduction}
+
+\lib{} prints the bytes of an object, an array, a container, a C string or any range of memory as a
+hexadecimal dump with addresses, a type label and optional colours. It is meant for debugging:
+you want to see what is really in memory --- padding, byte order, a buffer that was not
+initialised, what a pointer points at --- and you do not want the debugging aid to be the thing
+that crashes.
+
+That is the main design rule: \textbf{the library never trusts the pointer or the size it is
+given}. The bytes are copied by the kernel, which reports failure instead of crashing, so a
+wrong size, a dangling pointer or a wild pointer shows up as \code{??} in the dump instead of as a
+segmentation fault.
+
+\subsection*{At a glance}
+
+\begin{itemize}
+  \item One header, \code{memDump.h}. Nothing to build, nothing to link.
+  \item C++20 or newer (C++23 and C++26 are tested too). GCC or Clang. \textbf{Linux only.}
+  \item One function does everything: \code{memDump::dumpMemory(...)}. What it dumps depends on
+        the type of its argument.
+  \item Not thread-safe by design: the settings are global.
+\end{itemize}
+
+\subsection*{A first dump}
+
+\begin{lstlisting}
+#include "memDump.h"
+
+int main() {
+  int x {0x01234567};
+  memDump::dumpMemory(&x);
+}
+\end{lstlisting}
+
+\begin{Output}
+[memDump:dumpMemory]---------------------------------------------------
+Type int of 4 bytes - Memory to dump starts at: 0x7FFE9854920C
+
+                      0  1  2  3   4  5  6  7   8  9  A  B   C  D  E  F
+0x00007FFE98549200:                                        <67 45 23 01>
+-----------------------------------------------------------------------
+\end{Output}
+
+The four bytes of the \code{int} are \code{67 45 23 01}: the machine is little-endian. The dump
+is enclosed in \code{<} and \code{>}, and nothing outside that range is shown.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Getting the library}
+
+\subsection{Requirements}
+
+\begin{center}
+\begin{tabular}{@{}lp{10.5cm}@{}}
+\toprule
+\textbf{What} & \textbf{Requirement}\\
+\midrule
+Operating system & Linux. Kernel 3.2 or newer for \code{process\_vm\_readv}; with an older
+kernel, or when a filter forbids it, the library uses a fallback (section~\ref{sec:safe})\\
+Compiler & GCC or Clang with C++20 (developed with GCC~13 and Clang~18; also run with GCC~16 and
+Clang~23, as C++20, C++23 and C++26). Type names are taken
+from \code{\_\_PRETTY\_FUNCTION\_\_}; any other compiler stops with an \code{\#error}\\
+Standard library & libstdc++ or libc++\\
+Build system & none needed to use the header; CMake 3.26 or newer only for the example, the tests
+or an installation\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Option 1: copy the header}
+
+Put \code{memDump.h} anywhere on your include path and write \code{\#include "memDump.h"}. Compile
+with at least \code{-std=c++20}:
+
+\begin{lstlisting}[style=sh]
+g++ -std=c++20 -I path/to/memDump main.cpp -o main
+\end{lstlisting}
+
+\subsection{Option 2: CMake, \code{add\_subdirectory} or \code{FetchContent}}
+
+The library is the target \code{memDump::memDump}. When \lib{} is not the top-level project only
+this target is created: no example and no tests, and the options of \lib{} do not touch your build.
+
+\begin{lstlisting}[style=sh]
+# CMakeLists.txt
+add_subdirectory(path/to/memDump)          # or FetchContent_MakeAvailable(...)
+target_link_libraries(myprogram PRIVATE memDump::memDump)
+\end{lstlisting}
+
+The target brings the include directory and asks for C++20; your project may use a newer standard.
+
+\subsection{Option 3: an installed package}
+
+\begin{lstlisting}[style=sh]
+cmake -B build -DMEMDUMP_SANITIZE=OFF -DMEMDUMP_NATIVE=OFF
+cmake --build build
+cmake --install build --prefix /usr/local
+\end{lstlisting}
+
+\begin{lstlisting}[style=sh]
+# in your project
+find_package(memDump 2 REQUIRED)
+target_link_libraries(myprogram PRIVATE memDump::memDump)
+\end{lstlisting}
+
+\begin{note}
+Installing a build made with sanitizers fails on purpose, and a build made with
+\code{-march=native} prints a warning: neither belongs in an installed package. Turn them off as
+shown, or use \code{-DMEMDUMP\_BUILD\_EXAMPLE=OFF} to install only the library.
+\end{note}
+
+\subsection{Checking the version}
+
+The version is in the header: \code{MEMDUMP\_VERSION\_MAJOR}, \code{MEMDUMP\_VERSION\_MINOR},
+\code{MEMDUMP\_VERSION\_PATCH} and the string \code{MEMDUMP\_VERSION}. \code{memDump::versionInfo()}
+returns \code{"memDump: Version 2.0.0"}. A package for a different major version is refused by
+\code{find\_package(memDump 2)}.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Quick start}
+
+\begin{lstlisting}
+#include "memDump.h"
+#include <vector>
+
+int main() {
+  int x {0x01234567};
+  memDump::dumpMemory(&x);               // the int: 4 bytes, labelled "int"
+
+  std::vector<int> v {1, 2, 3};
+  memDump::dumpMemory(v);                // the 3 elements, 12 bytes
+
+  const char* text {"Hello"};
+  memDump::dumpMemory(text);             // the C string, without its terminator
+
+  memDump::dumpMemory(&x, 12);           // 12 bytes from &x: only 4 are the int;
+                                         // the rest is read safely too
+}
+\end{lstlisting}
+
+Every function takes the \code{std::ostream} to write to as its last, optional argument
+(\code{std::cout} by default).
+
+\begin{Output}
+[memDump:dumpMemory]---------------------------------------------------
+Type std::vector<int> (3 elements) of 12 bytes - Memory to dump starts at: 0x55F12D7552E0
+
+                      0  1  2  3   4  5  6  7   8  9  A  B   C  D  E  F
+0x000055F12D7552E0: <01 00 00 00  02 00 00 00  03 00 00 00>
+-----------------------------------------------------------------------
+\end{Output}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{What is dumped}
+\label{sec:what}
+
+What \code{dumpMemory(x)} dumps depends on the type of \code{x}, and only on that. This is the
+most important table of the guide:
+
+{\small
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{5.1cm}p{9.9cm}@{}}
+\toprule
+\textbf{\code{x} is\ldots} & \textbf{The dump shows\ldots}\\
+\midrule
+a pointer to an object (\code{int*}, \code{Foo*}, \code{const Foo*}) &
+the object: \code{sizeof(*x)} bytes, so the size cannot be wrong. For a pointer to a polymorphic
+base, the base subobject (the dynamic type is not known)\\
+\addlinespace
+a smart pointer to one object (\code{unique\_ptr<T>}, \code{shared\_ptr<T>}) &
+that object, as above\\
+\addlinespace
+a \code{char*} or \code{const char*} (also \code{volatile}) &
+the \textbf{C string, without its terminator}. At most \code{setMaxDumpSize()} bytes are examined\\
+\addlinespace
+a contiguous container: \code{std::vector}, \code{std::string}, \code{std::string\_view},
+\code{std::span} &
+the elements, \code{data()} to \code{data()+size()}, not the container object. An empty container
+reports ``zero size''\\
+\addlinespace
+an array (\code{int[4]}, \code{char[13]}, \code{std::array}), or any other variable or temporary &
+its own bytes, \code{sizeof(x)} of them. A string literal is a \code{char} array: its terminator
+is included\\
+\addlinespace
+\code{(pointer, size)} &
+exactly \code{size} bytes at the pointer. Any pointer is accepted: \code{void*}, functions,
+incomplete types\\
+\bottomrule
+\end{longtable}}
+
+Non-contiguous containers (\code{std::list}, \code{std::deque}, \code{std::map},
+\code{std::vector<bool>}) are dumped as the objects they are, because they have no single block of
+elements.
+
+\subsection{Pointers: object or pointer variable?}
+
+\code{dumpMemory(p)} with \code{int* p} dumps the \code{int} that \code{p} points to. To see the
+pointer \emph{variable} --- the eight bytes that hold the address --- pass its address:
+
+\begin{lstlisting}
+int x {7};
+int* ip {&x};
+memDump::dumpMemory(ip);     // the int, 4 bytes
+memDump::dumpMemory(&ip);    // the pointer variable, 8 bytes (labelled "int*")
+\end{lstlisting}
+
+\begin{Output}
+Type int* of 8 bytes - Memory to dump starts at: 0x7FFF8E658380
+0x00007FFF8E658380: <6C 83 65 8E  FF 7F 00 00>
+\end{Output}
+
+\subsection{Pointers without a known size}
+
+A pointer that says nothing about the size of what it points to cannot be dumped by itself: it is
+\textbf{rejected at compile time}. This includes \code{void*}, pointers to functions, and pointers
+to bytes (\code{unsigned char*}, \code{signed char*}, \code{char8\_t*}, \code{std::byte*}) which are
+buffers of unknown length, not objects. Give the size:
+
+\begin{lstlisting}
+void* buffer = ...;
+unsigned char* raw = ...;
+// memDump::dumpMemory(buffer);          // does not compile
+memDump::dumpMemory(buffer, 64);         // 64 bytes at buffer
+memDump::dumpMemory(raw, n);             // n bytes at raw
+memDump::dumpMemory(&buffer);            // or the pointer variable itself
+\end{lstlisting}
+
+Plain \code{char*} is different, because it is conventionally a C string; see
+section~\ref{sec:cstring}.
+
+\subsection{What is refused at compile time}
+
+\begin{itemize}
+  \item a pointer that does not say what size it points to (above);
+  \item a smart pointer that does not own a single complete object: \code{unique\_ptr<T[]>},
+        \code{shared\_ptr<void>}, a smart pointer to an incomplete type;
+  \item streams (their state is not data), \code{nullptr}, functions and incomplete types.
+\end{itemize}
+
+Each case has a \code{static\_assert} message that says what to do instead
+(section~\ref{sec:errors}).
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Reading the output}
+
+\begin{Output}
+[memDump:dumpMemory]---------------------------------------------------
+Type int (3 elements) of 12 bytes - Memory to dump starts at: 0x7FFF8CDE1284
+
+                      0  1  2  3   4  5  6  7   8  9  A  B   C  D  E  F
+0x00007FFF8CDE1280:              <67 45 23 01  83 12 DE 8C  FF 7F 00 00>
+-----------------------------------------------------------------------
+\end{Output}
+
+\begin{itemize}
+  \item \textbf{The first line} gives the label, the size and the address of the first byte.
+  \item \textbf{Lines} are aligned to 16-byte addresses, with the column number (the offset in the
+        line) on top. A dump that starts in the middle of a line leaves the earlier positions
+        blank, and it ends right after its last byte: no byte outside the requested range is ever
+        shown.
+  \item \textbf{Brackets}: the dumped bytes are enclosed in \code{<} and \code{>}. Bytes are
+        grouped by four.
+  \item \textbf{\code{??}} is a byte that could not be read.
+  \item \textbf{Notes} follow the data when they apply (section~\ref{sec:messages}).
+  \item With colours on, the data is red and the \code{??} marks are yellow.
+\end{itemize}
+
+\subsection{Labels}
+
+The \code{Type \ldots\ of N bytes} part is printed only when it is true:
+
+\begin{center}
+\small
+\begin{tabular}{@{}p{7cm}p{7.5cm}@{}}
+\toprule
+\textbf{Situation} & \textbf{Label}\\
+\midrule
+pointer to \code{T}, exactly \code{sizeof(T)} bytes & \code{Type T of N bytes}\\
+pointer to \code{T}, \code{k * sizeof(T)} bytes & \code{Type T (k elements) of N bytes}\\
+a container & \code{Type std::vector<int> (3 elements) of 12 bytes} (\code{1 element} for one)\\
+a C string & \code{Type const char[5] of 5 bytes}\\
+any other size & no type: just \code{N bytes} (a label that is not true is worse than none)\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The type names are normalised so that GCC and Clang print the same text: \code{int*},
+\code{unsigned long}, \code{std::vector<std::vector<int>>}, \code{(anonymous namespace)}, without
+\code{\_\_cxx11::} or \code{\_\_1::}. With \code{dumpMemory(ptr, size, label)} you give the label
+yourself.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Recipes}
+
+\subsection{See the padding of a structure}
+
+Padding bytes are not part of any member, and the compiler need not set them. Fill the memory
+with a recognisable value before constructing the object and the dump shows what is padding:
+
+\begin{lstlisting}
+struct Padded { char c; int i; short s; };
+
+alignas(16) unsigned char raw[16];
+std::memset(raw, 0xAA, sizeof raw);
+auto* p = new (raw) Padded{'A', 1, 2};
+memDump::dumpMemory(p);
+\end{lstlisting}
+
+\begin{Output}
+Type Padded of 12 bytes - Memory to dump starts at: 0x7FFF8E658580
+
+                      0  1  2  3   4  5  6  7   8  9  A  B   C  D  E  F
+0x00007FFF8E658580: <41 AA AA AA  01 00 00 00  02 00 AA AA>
+\end{Output}
+
+The three \code{AA} after the \code{char} and the two at the end are padding.
+
+\subsection{Check the byte order of a value}
+
+\begin{lstlisting}
+double d {1.0};
+memDump::dumpMemory(d);
+memDump::checkEndianness();     // prints "checkEndianness: little-endian"
+\end{lstlisting}
+
+\begin{Output}
+Type double of 8 bytes - Memory to dump starts at: 0x7FFF8E658378
+0x00007FFF8E658370:                           <00 00 00 00  00 00 F0 3F>
+\end{Output}
+
+\subsection{Dump part of an object or a buffer}
+
+Take the address of the part and give the size. The label is worked out from the pointer type
+when the size is a whole number of elements:
+
+\begin{lstlisting}
+std::array<short, 4> a {1, 2, 3, 4};
+memDump::dumpMemory(a);                               // all of it: 8 bytes
+memDump::dumpMemory(a.data() + 1, 2 * sizeof(short)); // 2 elements, from the second
+\end{lstlisting}
+
+\begin{Output}
+Type std::array<short, 4> of 8 bytes - Memory to dump starts at: 0x7FFF8E6583E0
+0x00007FFF8E6583E0: <01 00 02 00  03 00 04 00>
+
+Type short (2 elements) of 4 bytes - Memory to dump starts at: 0x7FFF8E6583E2
+0x00007FFF8E6583E0:       <02 00  03 00>
+\end{Output}
+
+The second dump starts in the middle of the line: the first two positions are blank.
+
+\subsection{Find out how far a buffer is really valid}
+
+Ask for more than you know is there. The bytes that cannot be read are shown as \code{??}, and the
+program goes on:
+
+\begin{lstlisting}
+// 'page' is the last readable page; the next one is not mapped
+memDump::dumpMemory(page + 4096 - 8, 16);
+\end{lstlisting}
+
+\begin{Output}
+Type char (16 elements) of 16 bytes - Memory to dump starts at: 0x7F97D830FFF8
+
+                      0  1  2  3   4  5  6  7   8  9  A  B   C  D  E  F
+0x00007F97D830FFF0:                           <5A 5A 5A 5A  5A 5A 5A 5A
+0x00007F97D8310000:  ?? ?? ?? ??  ?? ?? ?? ??>
+\end{Output}
+
+This also makes it safe to dump a pointer that may be dangling or wild: a pointer that points to
+unmapped memory gives \code{??}, not a crash.
+
+\subsection{Send the dump somewhere else}
+
+Any \code{std::ostream} will do. The text is formatted by hand, so the width, fill and base flags of
+the stream do not change it (and they are not changed):
+
+\begin{lstlisting}
+std::ostringstream os;
+bool written = memDump::dumpMemory(&x, os);    // true: something was written
+std::string text = os.str();
+
+std::ofstream file("dump.txt");
+memDump::dumpMemory(buffer, 256, "frame", file);
+
+memDump::dumpMemory(&x, std::cerr);            // diagnostics usually go to cerr
+\end{lstlisting}
+
+\subsection{Dump with your own label}
+
+\begin{lstlisting}
+memDump::dumpMemory(&p, sizeof p, "Point");    // pointer, size, label
+\end{lstlisting}
+
+\begin{Output}
+Type Point of 8 bytes - Memory to dump starts at: 0x7FFE98549238
+...
+\end{Output}
+
+\subsection{Look at a string with or without its terminator}
+\label{sec:cstring}
+
+A \code{char*} is dumped as a C string, \emph{without} the terminating zero, and the length is found
+with the same safe reader: a string that is not terminated stops at the end of readable memory
+(or at \code{setMaxDumpSize()} bytes) instead of running off.
+
+\begin{lstlisting}
+const char* text {"Hello"};
+memDump::dumpMemory(text);          // 48 65 6C 6C 6F        (5 bytes)
+memDump::dumpMemory("Hello");       // 48 65 6C 6C 6F 00     (the array: 6 bytes)
+memDump::dumpMemory(text, 6);       // the same 6 bytes, as a plain range
+std::string s {"abc"};
+memDump::dumpMemory(s);             // 61 62 63              (3 elements)
+\end{lstlisting}
+
+If the \code{char*} is the buffer rather than a string, give the size: \code{dumpMemory(buf, n)}.
+
+\subsection{Dump what a smart pointer owns}
+
+\begin{lstlisting}
+memDump::dumpMemory(std::make_unique<Point>(Point{3, 4}));   // the Point
+auto sp = std::make_shared<int>(5);
+memDump::dumpMemory(sp);                                    // the int
+memDump::dumpMemory(&sp);                                   // the shared_ptr object itself
+\end{lstlisting}
+
+\subsection{Use it in a unit test}
+
+A dump is a string when the stream is an \code{std::ostringstream}, and the layout is exact, so a
+test can compare it with an expected text (for example to check the layout of a protocol structure):
+
+\begin{lstlisting}
+TEST(Layout, HeaderIsPacked) {
+  Header h {};
+  std::ostringstream os;
+  memDump::setColorMode(memDump::ColorMode::Never);
+  ASSERT_TRUE(memDump::dumpMemory(&h, os));
+  EXPECT_NE(os.str().find("Type Header of 8 bytes"), std::string::npos);
+}
+\end{lstlisting}
+
+Do not compare addresses (they change from run to run). Where a group or a line ends depends on the
+alignment of the data, so look for bytes, not for the exact spacing. A test of your own should set
+\code{ColorMode::Never} so that it does not depend on the terminal.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Settings}
+
+All settings are global to the program.
+
+\begin{center}
+\small
+\begin{tabular}{@{}p{4.2cm}p{10.8cm}@{}}
+\toprule
+\textbf{Function} & \textbf{Purpose}\\
+\midrule
+\code{setMaxDumpSize(n)} & The most bytes one call shows (and, for a C string, examines). A bigger
+dump is cut, and says so. Default \code{defaultMaxDumpSize}, 1~MiB. A value of 0 is taken as 1.
+Returns the size in use\\
+\addlinespace
+\code{setColorMode(mode)} & \code{ColorMode::Auto} (default), \code{Always} or \code{Never}. Returns
+the mode in use\\
+\addlinespace
+\code{useColor(os)} & Whether a dump written to \code{os} would have colours with the current
+mode. Use it to colour your own output the same way (\code{FGGREEN}, \code{FGRED}, \code{FGYELLOW} and
+\code{RESET\_COLOR} are plain strings)\\
+\addlinespace
+\code{resetMemoryProbing()} & Forget which ways of reading memory failed, and try them all again from
+the first (section~\ref{sec:safe})\\
+\addlinespace
+\code{checkEndianness(os)} & Prints \code{little-endian}, \code{big-endian} or \code{mixed-endian}\\
+\addlinespace
+\code{versionInfo()} & \code{"memDump: Version 2.0.0"}\\
+\addlinespace
+\code{defaultStream()} & \code{std::cout}\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Limiting the size of a dump}
+
+\begin{lstlisting}
+memDump::setMaxDumpSize(16);
+std::vector<char> big(40, 'a');
+memDump::dumpMemory(big);
+\end{lstlisting}
+
+\begin{Output}
+Type std::vector<char> (40 elements) of 40 bytes - Memory to dump starts at: 0x55F12D755470
+
+                      0  1  2  3   4  5  6  7   8  9  A  B   C  D  E  F
+0x000055F12D755470: <61 61 61 61  61 61 61 61  61 61 61 61  61 61 61 61>
+[memDump:dumpMemory] output truncated: 16 of 40 bytes shown (the limit is set by setMaxDumpSize)
+\end{Output}
+
+The label keeps the real size, and the note says what was left out. The limit protects you from
+printing a gigabyte by accident; raise it when you mean to.
+
+\subsection{Colours}
+
+\begin{itemize}
+  \item \textbf{Auto}: colours only when the stream is \code{std::cout}, \code{std::cerr} or
+        \code{std::clog}, it is a terminal, and the environment allows it (\code{NO\_COLOR} unset or
+        empty, \code{TERM} not \code{dumb}). A file, a pipe or any other stream gets plain text.
+  \item A standard stream whose buffer was replaced (\code{std::cout.rdbuf(other)}) is no longer
+        the terminal and gets plain text. Use \code{Always} if the replacement is one, and after
+        \code{std::ios::sync\_with\_stdio(false)}.
+  \item The environment and the terminal are looked at by the first dump to \code{cout} and to
+        \code{cerr}/\code{clog}, not by every one. \code{setColorMode()} (even with \code{Auto})
+        makes the library look again.
+  \item \textbf{Always} and \textbf{Never} are unconditional.
+\end{itemize}
+
+\subsection{Return values}
+
+The \code{dumpMemory()} functions return \code{true} when a dump was written --- even if some
+bytes show as \code{??} --- and \code{false} when there was nothing to dump or when the stream
+failed.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Messages at run time}
+\label{sec:messages}
+
+When there is nothing to dump, one line is printed instead of a dump, and the function returns
+\code{false}:
+
+\begin{center}
+\small
+\begin{tabular}{@{}p{4.6cm}p{10.4cm}@{}}
+\toprule
+\textbf{Message} & \textbf{When}\\
+\midrule
+\code{null pointer} & a null pointer to an object\\
+\code{zero size} & size 0, or an empty container\\
+\code{null C string} & a null \code{char*}\\
+\code{empty C string} & a \code{char*} that points at a terminator at once\\
+\code{C string not readable} & a \code{char*} whose first byte cannot be read\\
+\code{the range goes past the end of the address space} & the start plus the size is more than the
+address space can hold\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{Output}
+[memDump:dumpMemory] null pointer: nothing to dump
+[memDump:dumpMemory] zero size: nothing to dump
+[memDump:dumpMemory] C string not readable: nothing to dump
+\end{Output}
+
+Notes that follow the data of a dump:
+
+\begin{itemize}
+  \item \code{output truncated: N of M bytes shown (the limit is set by setMaxDumpSize)}
+  \item \code{memory cannot be probed here: the bytes were read unchecked} --- see
+        section~\ref{sec:safe}: the dump is not protected against a wrong size.
+\end{itemize}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Compile-time errors}
+\label{sec:errors}
+
+These \code{static\_assert} messages are the library telling you what to do:
+
+\begin{center}
+\small
+\begin{tabular}{@{}p{5.3cm}p{9.7cm}@{}}
+\toprule
+\textbf{You wrote} & \textbf{Message, and what to do}\\
+\midrule
+\code{dumpMemory(voidPtr)}, \code{dumpMemory(funcPtr)}, \code{dumpMemory(bytePtr)},
+a pointer to an incomplete type &
+\emph{``the size of what ptr points to is not known\ldots''} Give the size,
+\code{dumpMemory(ptr, size)}, or dump the pointer variable, \code{dumpMemory(\&ptr)}\\
+\addlinespace
+\code{dumpMemory(uniquePtrToArray)}, \code{dumpMemory(sharedPtrToVoid)} &
+\emph{``dumpMemory(smart pointer): it must own a single complete object\ldots''} Use
+\code{dumpMemory(smart.get(), size)}\\
+\addlinespace
+\code{dumpMemory(std::cout)}, \code{dumpMemory(nullptr)}, \code{dumpMemory(function)} &
+\emph{``x cannot be dumped: streams, nullptr, functions and incomplete types have no data bytes to
+show''} Dump something that has data\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{note}
+Passing a stream as the \emph{first} argument is a common slip: the stream goes last,
+\code{dumpMemory(\&x, std::cerr)}, never \code{dumpMemory(std::cerr, \&x)}.
+\end{note}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{How memory is read safely}
+\label{sec:safe}
+
+A plain load from a wrong address would crash the program (or be flagged by a sanitizer), so the
+bytes are copied by the kernel, which reports failure instead:
+
+\begin{enumerate}
+  \item \textbf{\code{process\_vm\_readv()}} on the current process.
+  \item If the call does not exist or is forbidden (\code{ENOSYS}, \code{EPERM}, \code{EACCES}: an
+        old kernel, or a seccomp filter as in many containers), the memory is \textbf{written to a
+        pipe} with the \code{write} system call, which fails with \code{EFAULT} the same way, and
+        read back.
+  \item If even that is not possible, the bytes are \textbf{read directly}. This can crash on a
+        wrong size, and every dump says so (\code{memory cannot be probed here: the bytes were read
+        unchecked}). Running out of file descriptors only affects the dump that was running.
+\end{enumerate}
+
+Memory is copied in chunks that never leave an aligned 4~KiB block, so a chunk is either entirely
+readable or not at all. Only the bytes that can be asked for are copied: a one-byte object costs
+one byte. A way of reading that does not work is not tried again by the next dumps until
+\code{resetMemoryProbing()}.
+
+\subsection{What this protects you from, and what it does not}
+
+\begin{itemize}
+  \item \textbf{Protected}: a wrong size, a null, dangling or wild pointer, a string without
+        terminator, a range that ends in an unmapped page.
+  \item \textbf{Not protected}: in the third (unchecked) mode, which is only reached when the
+        system forbids both safe ways. The dump says so.
+  \item A seccomp filter that \emph{kills} the process (\code{SECCOMP\_RET\_KILL},
+        \code{SIGSYS}) instead of returning an error for \code{process\_vm\_readv} or \code{write}
+        cannot be handled.
+  \item \textbf{Memory that is readable but special} can still print \code{??}: for example
+        \code{[vvar]} refuses \code{process\_vm\_readv}. A transient \code{ENOMEM} or \code{EAGAIN}
+        from the kernel also shows as \code{??} for that chunk.
+  \item \textbf{Sanitizers cannot see a wrong size}: the kernel does the copy, so AddressSanitizer
+        will not report a size that is too big over valid-looking memory. It cannot crash the
+        program either, but it can show you bytes that are not part of your object. The label
+        tells you the real size of the object; compare.
+\end{itemize}
+
+\begin{note}
+The dump functions leave \code{errno} as they found it, so you can call them between a failing call
+and the test of \code{errno}. They flush the stream at the end of every dump, so the text is there
+even if the program crashes right afterwards.
+\end{note}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Using the library in a real project}
+
+\subsection{Threads}
+
+The settings are global and the dump functions do not lock the stream. Set the size and the colour
+mode before starting threads, and do not dump from several threads to the same stream at the same
+time (the output of two dumps would be interleaved). A mutex of yours around the calls is enough.
+
+\subsection{Static initialisation and destruction}
+
+Dumps can be made from the constructors and destructors of static objects, before \code{main()} and
+after it. The state of the library is in inline variables that live for the whole program, and type
+names are built on first use.
+
+\subsection{Includes and compile time}
+
+\code{memDump.h} includes \code{<iostream>} (the default stream and the colour detection) and the POSIX
+headers \code{<unistd.h>}, \code{<fcntl.h>}, \code{<sys/syscall.h>}, \code{<sys/uio.h>}. Everything
+is \code{inline}, so you can include the header from any number of files without a link error.
+
+\subsection{Language standard}
+
+The header needs C++20 and behaves the same when your project is built as C++23 or C++26: the
+example and the tests of \lib{} are built with all three (\code{-DMEMDUMP\_CXX\_STANDARD=20},
+\code{23} or \code{26}). Nothing in the library depends on the standard you choose.
+
+\begin{note}
+C++26 makes reading an uninitialised automatic variable \emph{erroneous behaviour}, and a compiler
+may then give such variables defined contents. \lib{} copies the bytes through the kernel, so a
+dump is not such a read, but the variable you are looking at may not hold the leftover bytes it
+used to. If you dump memory to find bytes that were never initialised, check what your compiler
+does with the standard you use, and fill the memory with a known value first, as in the padding
+recipe.
+\end{note}
+
+\subsection{Warnings}
+
+The header is meant to be free of warnings with \code{-Wall -Wextra -Wpedantic -Wconversion -Wshadow
+-Wold-style-cast}. If you see a warning that comes from \code{memDump.h}, it is a bug worth
+reporting.
+
+\subsection{Keeping debugging calls out of release builds}
+
+\lib{} does not decide this for you: wrap the calls in your own macro.
+
+\begin{lstlisting}
+#ifdef NDEBUG
+  #define DUMP(...) ((void)0)
+#else
+  #define DUMP(...) memDump::dumpMemory(__VA_ARGS__)
+#endif
+\end{lstlisting}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Troubleshooting}
+
+\begin{description}[leftmargin=0pt,style=nextline]
+\item[The dump shows \code{??} for bytes I know are valid]
+The memory may be mapped but special (\code{[vvar]}), or the kernel refused one chunk for a
+transient reason. Dump a smaller range, or call \code{resetMemoryProbing()} and try again.
+
+\item[Every dump ends with ``read unchecked'']
+Both safe ways of reading are forbidden here (an old kernel \emph{and} a filter that blocks
+\code{write} to a pipe, or no file descriptors left). The dump still works, but a wrong size can
+crash. Allow \code{process\_vm\_readv}, or run outside the restrictive container.
+
+\item[The dump of a \code{char*} is shorter than the buffer]
+A \code{char*} is a C string and stops at the first zero. For a buffer, use
+\code{dumpMemory(buf, size)}.
+
+\item[It does not compile on \code{unsigned char*}]
+Byte pointers are buffers of unknown length. Use \code{dumpMemory(ptr, size)}.
+
+\item[Colours are not shown, or a file is full of escape sequences]
+In \code{Auto} mode only a terminal gets colours, so a file or a pipe gets plain text. Force them
+with \code{setColorMode(ColorMode::Always)}, and switch them off with \code{Never} when the output
+goes to a file that must stay readable. Check \code{NO\_COLOR} and \code{TERM} if a terminal gets none.
+
+\item[The compiler stops with an \code{\#error} in \code{memDump.h}]
+Only GCC and Clang are supported (the type names come from \code{\_\_PRETTY\_FUNCTION\_\_}).
+
+\item[The build says ``Linux only'']
+The CMake project of \lib{} refuses to configure on other systems, and the header needs Linux
+system calls.
+
+\item[Type names differ between GCC and Clang]
+They are normalised for the common cases. What the compilers spell differently and cannot be made
+equal (default template arguments that GCC may show, lambdas) stays as it is.
+\end{description}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Reference}
+
+Everything is in the namespace \code{memDump}. Names in \code{memDump::detail} are implementation
+details and may change.
+
+\subsection{Dumping}
+
+\begin{lstlisting}
+bool dumpMemory(const void* ptr, std::size_t size,
+                std::string_view label = "", std::ostream& os = defaultStream());
+template <typename T> bool dumpMemory(T* ptr, std::size_t size,
+                std::ostream& os = defaultStream());
+template <typename X> bool dumpMemory(X&& x, std::ostream& os = defaultStream());
+\end{lstlisting}
+
+\begin{itemize}
+  \item The first form dumps \code{size} bytes at \code{ptr} with the label you give (none if the
+        label is empty).
+  \item The second works out the label from \code{T} (section~\ref{sec:what}).
+  \item The third chooses what to dump from the type of \code{x} (section~\ref{sec:what}).
+\end{itemize}
+
+\subsection{Settings and information}
+
+\begin{lstlisting}
+std::size_t setMaxDumpSize(std::size_t bytes);
+ColorMode   setColorMode(ColorMode mode);
+bool        useColor(const std::ostream& os = defaultStream());
+void        resetMemoryProbing();
+void        checkEndianness(std::ostream& os = defaultStream());
+std::string versionInfo();
+std::ostream& defaultStream();
+
+enum class ColorMode { Auto, Always, Never };
+inline constexpr std::size_t defaultMaxDumpSize {1024 * 1024};
+inline constexpr std::string_view FGRED, FGGREEN, FGYELLOW, RESET_COLOR;
+\end{lstlisting}
+
+\begin{note}
+The listing shows the shape of the interface, not the exact declarations: the header is the
+reference. The return types of the setters are the values now in use.
+\end{note}
+
+\subsection{Version macros}
+
+\code{MEMDUMP\_VERSION\_MAJOR}, \code{MEMDUMP\_VERSION\_MINOR}, \code{MEMDUMP\_VERSION\_PATCH},
+\code{MEMDUMP\_VERSION} (a string, \code{"2.0.0"}).
+
+\subsection{CMake}
+
+\begin{center}
+\small
+\begin{tabular}{@{}p{4.9cm}p{2.1cm}p{7.5cm}@{}}
+\toprule
+\textbf{Option} & \textbf{Default} & \textbf{Meaning}\\
+\midrule
+\code{MEMDUMP\_BUILD\_EXAMPLE} & ON if top-level & Build \code{example/}\\
+\code{MEMDUMP\_BUILD\_TESTS} & ON & Build the unit tests (need GoogleTest)\\
+\code{MEMDUMP\_FETCH\_GTEST} & ON & Download GoogleTest when it is not installed\\
+\code{MEMDUMP\_WERROR} & OFF & Warnings are errors (example and tests)\\
+\code{MEMDUMP\_NATIVE} & ON & Add \code{-march=native} (not portable)\\
+\code{MEMDUMP\_SANITIZE} & ON & AddressSanitizer and UBSan for the example and the tests\\
+\code{MEMDUMP\_VERBOSE} & ON & Print the full compiler command lines\\
+\code{MEMDUMP\_CXX\_STANDARD} & 20 & 20, 23 or 26: the standard of the example and the tests\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+These options concern what is built inside the \lib{} project. A project that uses the library with
+\code{add\_subdirectory} gets only the \code{memDump::memDump} target.
+
+\subsection{The example program}
+
+\code{example/example.cpp} shows many cases: pointers to heap and stack objects, placement
+\code{new}, containers, strings, smart pointers, unreadable memory, the size limit. Build it and
+read the output next to the source:
+
+\begin{lstlisting}[style=sh]
+cmake -B build
+cmake --build build
+./build/example/mem-dump-example
+\end{lstlisting}
+
+\end{document}

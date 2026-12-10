@@ -1,198 +1,191 @@
-CMAKE_MINIMUM_REQUIRED(VERSION 3.26)
-SET(THE_PROJECT mem-dump)
+cmake_minimum_required(VERSION 3.26)
 
-SET (CMAKE_C_COMPILER clang)
-SET (CMAKE_CXX_COMPILER clang++)
-
-PROJECT(${THE_PROJECT} LANGUAGES CXX VERSION 1.0.0 DESCRIPTION "mem-dump: memory dumper")
-
-# C++ version
-SET (CMAKE_CXX_STANDARD 20)
-SET (CMAKE_CXX_STANDARD_REQUIRED ON)
-SET (CMAKE_CXX_EXTENSIONS OFF)
-
-SET (CMAKE_EXPORT_COMPILE_COMMANDS on)
-SET (CMAKE_VERBOSE_MAKEFILE on )
-
-SET(BUILD_SHARED_LIBS ON)
-
-SET (CMAKE_BUILD_TYPE Release) # Debug, Release, RelWithDebInfo, MinSizeRel
-
-# Set the build type (Debug, Release, RelWithDebInfo, MinSizeRel)
-if(NOT CMAKE_BUILD_TYPE)
-  SET (CMAKE_BUILD_TYPE Release)
+# Default compiler: g++, used only when nothing else was requested, so
+# -DCMAKE_CXX_COMPILER=..., the CXX environment variable and toolchain files still win.
+# g++ is looked up in PATH and stored with its full path; if it isn't installed, CMake's
+# own compiler detection is left alone instead of failing on a hard-coded name.
+# This must come before project(), and only matters when memDump is the top-level project.
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND
+   NOT DEFINED CMAKE_CXX_COMPILER AND NOT DEFINED ENV{CXX})
+  find_program(MEMDUMP_DEFAULT_CXX NAMES g++ NO_CACHE)
+  if(MEMDUMP_DEFAULT_CXX)
+    set(CMAKE_CXX_COMPILER "${MEMDUMP_DEFAULT_CXX}")
+  endif()
 endif()
 
-# Set more compiler flags for debug mode; -g is automatically set
-if(CMAKE_BUILD_TYPE MATCHES Debug)
-  SET (CLANG_CXX_FLAGS "${CLANG_CXX_FLAGS} -Wall -Wextra -pthread -pedantic -pedantic-errors -Wfatal-errors -mtune=native -march=native -m64")
+# The version of the project is the version of the library, which memDump.h defines: it is
+# read from there, so that there is only one place to change
+file(STRINGS memDump.h memdumpVersionLines REGEX "^#define MEMDUMP_VERSION_(MAJOR|MINOR|PATCH) [0-9]+$")
+foreach(part MAJOR MINOR PATCH)
+  if(memdumpVersionLines MATCHES "MEMDUMP_VERSION_${part} ([0-9]+)")
+    set(memdumpVersion${part} ${CMAKE_MATCH_1})
+  else()
+    message(FATAL_ERROR "memDump.h: no '#define MEMDUMP_VERSION_${part} <number>' line found")
+  endif()
+endforeach()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS memDump.h)  # a new version reconfigures
+
+project(memDump
+  VERSION ${memdumpVersionMAJOR}.${memdumpVersionMINOR}.${memdumpVersionPATCH}
+  DESCRIPTION "memDump: memory dumper for Linux"
+  LANGUAGES CXX)
+
+# memDump is developed and tested on Linux only
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  message(FATAL_ERROR "memDump supports Linux only (found: ${CMAKE_SYSTEM_NAME})")
 endif()
 
-# Set more compiler flags for release mode; -O3 is automatically set
-if(CMAKE_BUILD_TYPE MATCHES Release)
-  SET (CLANG_CXX_FLAGS "${CLANG_CXX_FLAGS} -Wall -Wextra -pthread -pedantic -pedantic-errors -Wfatal-errors -mtune=native -march=native -m64")
+# memDump is a header-only library (memDump.h). What is built here is the example and, on
+# request, the unit tests; both are only built when memDump is the top-level project, unless
+# asked for, so that a project that includes memDump with add_subdirectory() or FetchContent
+# gets just the library target memDump::memDump
+#
+# Options (all can be given with -D<NAME>=ON/OFF on the command line)
+option(MEMDUMP_BUILD_EXAMPLE "Build the example program (example/)"                      ${PROJECT_IS_TOP_LEVEL})
+option(MEMDUMP_BUILD_TESTS   "Build the unit tests (tests/); they need GoogleTest"        ON)
+option(MEMDUMP_WERROR        "Treat compiler warnings as errors (example and tests)"      OFF)
+option(MEMDUMP_NATIVE        "Optimize for this machine (-march=native); not portable"    ON)
+option(MEMDUMP_SANITIZE      "Build with AddressSanitizer and UndefinedBehaviorSanitizer" ON)
+option(MEMDUMP_VERBOSE       "Print the full compiler command lines while building"       ON)
+# The language standard of what is built here (the example and the tests). The library itself
+# needs C++20 and nothing more: 23 and 26 check that it also works when its users are on a newer
+# standard
+set(MEMDUMP_CXX_STANDARD "20" CACHE STRING "C++ standard of the example and the tests: 20, 23 or 26")
+set_property(CACHE MEMDUMP_CXX_STANDARD PROPERTY STRINGS 20 23 26)
+if(NOT MEMDUMP_CXX_STANDARD MATCHES "^(20|23|26)$")
+  message(FATAL_ERROR "MEMDUMP_CXX_STANDARD must be 20, 23 or 26, not '${MEMDUMP_CXX_STANDARD}'")
 endif()
-if(${CMAKE_CXX_COMPILER} MATCHES "clang[++]")
-  SET (CMAKE_CXX_FLAGS "${CLANG_CXX_FLAGS}")
+
+# To use another compiler:
+#   cmake -B build -DCMAKE_CXX_COMPILER=clang++
+#   CXX=clang++ cmake -B build
+# To get a debugging build with sanitizers:
+#   cmake -B build -DCMAKE_BUILD_TYPE=Debug -DMEMDUMP_SANITIZE=ON
+# To get a release build without sanitizers:
+#   cmake -B build -DCMAKE_BUILD_TYPE=Release -DMEMDUMP_SANITIZE=OFF
+# To build the example and the tests as C++23 or C++26 (the library is C++20 or newer):
+#   cmake -B build -DMEMDUMP_CXX_STANDARD=23
+#   cmake -B build -DMEMDUMP_CXX_STANDARD=26
+# To build and run the unit tests:
+#   cmake -B build -DMEMDUMP_BUILD_TESTS=ON && cmake --build build && ctest --test-dir build
+
+if(PROJECT_IS_TOP_LEVEL)
+  # Default to Debug for single-config generators when nothing was requested
+  get_property(isMultiConfig GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+  if(NOT isMultiConfig AND NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
+    set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release RelWithDebInfo MinSizeRel)
+  endif()
+
+  set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+  set(CMAKE_VERBOSE_MAKEFILE ${MEMDUMP_VERBOSE})
+endif()
+
+include(CheckCXXCompilerFlag)
+include(GNUInstallDirs)
+
+################################################################################
+# The library: header only. Whoever links memDump::memDump gets the include directory and C++20
+add_library(memDump INTERFACE)
+add_library(memDump::memDump ALIAS memDump)
+target_include_directories(memDump INTERFACE
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+target_compile_features(memDump INTERFACE cxx_std_20)
+
+################################################################################
+# Warnings and optional flags for what is built in this project (the example and the tests),
+# not for the users of the library. Every optional flag is tested with the compiler in use
+# before it is requested
+set(memdumpCompileFlags "")
+set(memdumpLinkFlags "")
+set(memdumpNativeApplied OFF)     # set only when the flag is really used
+set(memdumpSanitizeApplied OFF)   # set only when the flags are really used
+
+if(MEMDUMP_NATIVE)
+  check_cxx_compiler_flag(-march=native MEMDUMP_HAS_MARCH_NATIVE)
+  if(MEMDUMP_HAS_MARCH_NATIVE)
+    list(APPEND memdumpCompileFlags -march=native)
+    set(memdumpNativeApplied ON)
+  else()
+    message(WARNING "MEMDUMP_NATIVE=ON, but ${CMAKE_CXX_COMPILER_ID} does not support -march=native: ignored")
+  endif()
+endif()
+
+if(MEMDUMP_SANITIZE)
+  # The flag must be given at link time too, or the check would fail at the link step
+  set(CMAKE_REQUIRED_LINK_OPTIONS -fsanitize=address,undefined)
+  check_cxx_compiler_flag(-fsanitize=address,undefined MEMDUMP_HAS_SANITIZERS)
+  unset(CMAKE_REQUIRED_LINK_OPTIONS)
+  if(MEMDUMP_HAS_SANITIZERS)
+    # -g so that reports have file names and line numbers even in a Release build
+    list(APPEND memdumpCompileFlags -fsanitize=address,undefined -fno-omit-frame-pointer -g)
+    list(APPEND memdumpLinkFlags -fsanitize=address,undefined)
+    set(memdumpSanitizeApplied ON)
+  else()
+    message(WARNING "MEMDUMP_SANITIZE=ON, but ${CMAKE_CXX_COMPILER_ID} cannot build with ASan/UBSan: ignored")
+  endif()
+endif()
+
+# One target that carries all of it: the example and the tests link it
+add_library(memDump-build-options INTERFACE)
+target_compile_options(memDump-build-options INTERFACE
+  -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Wold-style-cast
+  $<$<BOOL:${MEMDUMP_WERROR}>:-Werror>
+  ${memdumpCompileFlags})
+target_link_options(memDump-build-options INTERFACE ${memdumpLinkFlags})
+# The standard asked for. A CMake or a compiler that does not know the feature (C++26 needs a
+# recent CMake and a compiler that has it: GCC 14 or newer, Clang 17 or newer) is not an error as
+# long as the compiler itself accepts the flag: the flag is given directly, as -std=c++2c
+if("cxx_std_${MEMDUMP_CXX_STANDARD}" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
+  target_compile_features(memDump-build-options INTERFACE cxx_std_${MEMDUMP_CXX_STANDARD})
+elseif(MEMDUMP_CXX_STANDARD EQUAL 26)
+  include(CheckCXXCompilerFlag)
+  check_cxx_compiler_flag(-std=c++2c memdumpHasStdCxx2c)
+  if(NOT memdumpHasStdCxx2c)
+    message(FATAL_ERROR "MEMDUMP_CXX_STANDARD=26: this compiler (${CMAKE_CXX_COMPILER_ID} "
+                        "${CMAKE_CXX_COMPILER_VERSION}) does not accept -std=c++2c")
+  endif()
+  message(STATUS "memDump: this CMake does not know C++26 for this compiler: using -std=c++2c")
+  target_compile_features(memDump-build-options INTERFACE cxx_std_23)
+  target_compile_options(memDump-build-options INTERFACE -std=c++2c)
 else()
-  SET (CMAKE_CXX_FLAGS "${CLANG_CXX_FLAGS} -lm -lpthread")
+  message(FATAL_ERROR "MEMDUMP_CXX_STANDARD=${MEMDUMP_CXX_STANDARD}: this compiler does not support it")
 endif()
 
-SET(SOURCE_FILES
-    memDump.cpp
-    main.cpp
-)
-SET(TARGET ${THE_PROJECT})
-ADD_EXECUTABLE(${THE_PROJECT} ${SOURCE_FILES})
+################################################################################
+if(MEMDUMP_BUILD_EXAMPLE)
+  add_subdirectory(example)
+endif()
 
-# ------------------------- Begin Generic CMake Variable Logging ------------------
-MESSAGE( STATUS " " ${} )
-MESSAGE( STATUS "<<<---------------------- Logging CMake Variables for Project: " ${PROJECT_NAME} )
+if(MEMDUMP_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()
 
-# /*	C++ comment style not allowed	*/
+################################################################################
+# Install and packaging (the project VERSION and DESCRIPTION feed CPack): the header, and
+# the CMake package that lets other projects use find_package(memDump) and link memDump::memDump
+include(CMakePackageConfigHelpers)
 
-# if you are building in-source, this is the same as CMAKE_SOURCE_DIR, otherwise
-# this is the top level directory of your build tree
-MESSAGE( STATUS "CMAKE_BINARY_DIR:         " ${CMAKE_BINARY_DIR} )
+install(FILES memDump.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(TARGETS memDump EXPORT memDumpTargets)
+install(EXPORT memDumpTargets
+  NAMESPACE memDump::
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/memDump)
 
-# if you are building in-source, this is the same as CMAKE_CURRENT_SOURCE_DIR, otherwise this
-# is the directory where the compiled or generated files from the current CMakeLists.txt will go to
-MESSAGE( STATUS "CMAKE_CURRENT_BINARY_DIR: " ${CMAKE_CURRENT_BINARY_DIR} )
+configure_package_config_file(cmake/memDumpConfig.cmake.in
+  ${CMAKE_CURRENT_BINARY_DIR}/memDumpConfig.cmake
+  INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/memDump)
+write_basic_package_version_file(
+  ${CMAKE_CURRENT_BINARY_DIR}/memDumpConfigVersion.cmake
+  COMPATIBILITY SameMajorVersion
+  ARCH_INDEPENDENT)
+install(FILES
+  ${CMAKE_CURRENT_BINARY_DIR}/memDumpConfig.cmake
+  ${CMAKE_CURRENT_BINARY_DIR}/memDumpConfigVersion.cmake
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/memDump)
 
-# this is the directory, from which cmake was started, i.e. the top level source directory
-MESSAGE( STATUS "CMAKE_SOURCE_DIR:         " ${CMAKE_SOURCE_DIR} )
-
-# this is the directory where the currently processed CMakeLists.txt is located in
-MESSAGE( STATUS "CMAKE_CURRENT_SOURCE_DIR: " ${CMAKE_CURRENT_SOURCE_DIR} )
-
-# contains the full path to the top level directory of your build tree
-MESSAGE( STATUS "PROJECT_BINARY_DIR: " ${PROJECT_BINARY_DIR} )
-
-# contains the full path to the root of your project source directory,
-# i.e. to the nearest directory where CMakeLists.txt contains the PROJECT() command
-MESSAGE( STATUS "PROJECT_SOURCE_DIR: " ${PROJECT_SOURCE_DIR} )
-
-# set this variable to specify a common place where CMake should put all executable files
-# (instead of CMAKE_CURRENT_BINARY_DIR)
-MESSAGE( STATUS "EXECUTABLE_OUTPUT_PATH: " ${EXECUTABLE_OUTPUT_PATH} )
-
-# set this variable to specify a common place where CMake should put all libraries
-# (instead of CMAKE_CURRENT_BINARY_DIR)
-MESSAGE( STATUS "LIBRARY_OUTPUT_PATH:     " ${LIBRARY_OUTPUT_PATH} )
-
-# tell CMake to search first in directories listed in CMAKE_MODULE_PATH
-# when you use FIND_PACKAGE() or INCLUDE()
-MESSAGE( STATUS "CMAKE_MODULE_PATH: " ${CMAKE_MODULE_PATH} )
-
-# this is the complete path of the cmake which runs currently (e.g. /usr/local/bin/cmake)
-MESSAGE( STATUS "CMAKE_COMMAND: " ${CMAKE_COMMAND} )
-
-# this is the CMake installation directory
-MESSAGE( STATUS "CMAKE_ROOT: " ${CMAKE_ROOT} )
-
-# this is the filename including the complete path of the file where this variable is used.
-MESSAGE( STATUS "CMAKE_CURRENT_LIST_FILE: " ${CMAKE_CURRENT_LIST_FILE} )
-
-# this is linenumber where the variable is used
-MESSAGE( STATUS "CMAKE_CURRENT_LIST_LINE: " ${CMAKE_CURRENT_LIST_LINE} )
-
-# this is used when searching for include files e.g. using the FIND_PATH() command.
-MESSAGE( STATUS "CMAKE_INCLUDE_PATH: " ${CMAKE_INCLUDE_PATH} )
-
-# this is used when searching for libraries e.g. using the FIND_LIBRARY() command.
-MESSAGE( STATUS "CMAKE_LIBRARY_PATH: " ${CMAKE_LIBRARY_PATH} )
-
-# the complete system name, e.g. "Linux-2.4.22", "FreeBSD-5.4-RELEASE" or "Windows 5.1"
-MESSAGE( STATUS "CMAKE_SYSTEM: " ${CMAKE_SYSTEM} )
-
-# the short system name, e.g. "Linux", "FreeBSD" or "Windows"
-MESSAGE( STATUS "CMAKE_SYSTEM_NAME: " ${CMAKE_SYSTEM_NAME} )
-
-# only the version part of CMAKE_SYSTEM
-MESSAGE( STATUS "CMAKE_SYSTEM_VERSION: " ${CMAKE_SYSTEM_VERSION} )
-
-# the processor name (e.g. "Intel(R) Pentium(R) M processor 2.00GHz")
-MESSAGE( STATUS "CMAKE_SYSTEM_PROCESSOR: " ${CMAKE_SYSTEM_PROCESSOR} )
-
-# is TRUE on all UNIX-like OS's, including Apple OS X and CygWin
-MESSAGE( STATUS "UNIX: " ${UNIX} )
-
-# is TRUE on Windows, including CygWin
-MESSAGE( STATUS "WIN32: " ${WIN32} )
-
-# is TRUE on Apple OS X
-MESSAGE( STATUS "APPLE: " ${APPLE} )
-
-# is TRUE when using the MinGW compiler in Windows
-MESSAGE( STATUS "MINGW: " ${MINGW} )
-
-# is TRUE on Windows when using the CygWin version of cmake
-MESSAGE( STATUS "CYGWIN: " ${CYGWIN} )
-
-# is TRUE on Windows when using a Borland compiler
-MESSAGE( STATUS "BORLAND: " ${BORLAND} )
-
-# Microsoft compiler
-MESSAGE( STATUS "MSVC: " ${MSVC} )
-MESSAGE( STATUS "MSVC_IDE: " ${MSVC_IDE} )
-MESSAGE( STATUS "MSVC60: " ${MSVC60} )
-MESSAGE( STATUS "MSVC70: " ${MSVC70} )
-MESSAGE( STATUS "MSVC71: " ${MSVC71} )
-MESSAGE( STATUS "MSVC80: " ${MSVC80} )
-MESSAGE( STATUS "CMAKE_COMPILER_2005: " ${CMAKE_COMPILER_2005} )
-
-# set this to true if you don't want to rebuild the object files if the rules have changed,
-# but not the actual source files or headers (e.g. if you changed the some compiler switches)
-MESSAGE( STATUS "CMAKE_SKIP_RULE_DEPENDENCY: " ${CMAKE_SKIP_RULE_DEPENDENCY} )
-
-# since CMake 2.1 the install rule depends on all, i.e. everything will be built before installing.
-# If you don't like this, set this one to true.
-MESSAGE( STATUS "CMAKE_SKIP_INSTALL_ALL_DEPENDENCY: " ${CMAKE_SKIP_INSTALL_ALL_DEPENDENCY} )
-
-# If set, runtime paths are not added when using shared libraries. Default it is set to OFF
-MESSAGE( STATUS "CMAKE_SKIP_RPATH: " ${CMAKE_SKIP_RPATH} )
-
-# set this to true if you are using makefiles and want to see the full compile and link
-# commands instead of only the shortened ones
-MESSAGE( STATUS "CMAKE_VERBOSE_MAKEFILE: " ${CMAKE_VERBOSE_MAKEFILE} )
-
-# this will cause CMake to not put in the rules that re-run CMake. This might be useful if
-# you want to use the generated build files on another machine.
-MESSAGE( STATUS "CMAKE_SUPPRESS_REGENERATION: " ${CMAKE_SUPPRESS_REGENERATION} )
-
-# A simple way to get switches to the compiler is to use ADD_DEFINITIONS().
-# But there are also two variables exactly for this purpose:
-
-# the compiler flags for compiling C sources
-MESSAGE( STATUS "CMAKE_C_FLAGS: " ${CMAKE_C_FLAGS} )
-
-# the compiler flags for compiling C++ sources
-MESSAGE( STATUS "CMAKE_CXX_FLAGS: " ${CMAKE_CXX_FLAGS} )
-MESSAGE( STATUS "CLANG_CXX_FLAGS: " ${CLANG_CXX_FLAGS} )
-
-# Choose the type of build.  Example: SET(CMAKE_BUILD_TYPE Debug)
-MESSAGE( STATUS "CMAKE_BUILD_TYPE: " ${CMAKE_BUILD_TYPE} )
-
-# if this is set to ON, then all libraries are built as shared libraries by default.
-MESSAGE( STATUS "BUILD_SHARED_LIBS: " ${BUILD_SHARED_LIBS} )
-
-# the compiler used for C files
-MESSAGE( STATUS "CMAKE_C_COMPILER: " ${CMAKE_C_COMPILER} )
-
-# the compiler used for C++ files
-MESSAGE( STATUS "CMAKE_CXX_COMPILER: " ${CMAKE_CXX_COMPILER} )
-MESSAGE( STATUS "CMAKE_CXX_STANDARD: " ${CMAKE_CXX_STANDARD} )
-
-# if the compiler is a variant of gcc, this should be set to 1
-MESSAGE( STATUS "CMAKE_COMPILER_IS_GNUCC: " ${CMAKE_COMPILER_IS_GNUCC} )
-
-# if the compiler is a variant of g++, this should be set to 1
-MESSAGE( STATUS "CMAKE_COMPILER_IS_GNUCXX: " ${CMAKE_COMPILER_IS_GNUCXX} )
-
-# the tools for creating libraries
-MESSAGE( STATUS "CMAKE_AR: " ${CMAKE_AR} )
-MESSAGE( STATUS "CMAKE_RANLIB: " ${CMAKE_RANLIB} )
-
-MESSAGE( STATUS "<<<---------------------- End of Logging CMake Variables for Project: " ${PROJECT_NAME} )
-MESSAGE( STATUS " " ${} )
-# ------------------------- End of Generic CMake Variable Logging ------------------
+if(PROJECT_IS_TOP_LEVEL)
+  include(CPack)
+endif()
